@@ -10,6 +10,7 @@ conta nel grafico anche i linguaggi dei repo privati, senza mostrarli).
 import json
 import os
 import textwrap
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -84,8 +85,18 @@ def api(url, token=None):
     token = token or os.environ.get("GITHUB_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        # Il corpo della risposta di GitHub dice il perché (token scaduto, permessi...).
+        detail = e.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"GitHub API {e.code} su {url}: {detail}") from None
+
+
+def warn(msg):
+    # Formato che GitHub Actions mostra come avviso giallo nel riepilogo del run.
+    print(f"::warning::{msg}")
 
 
 def fetch():
@@ -102,18 +113,28 @@ def fetch():
     shown = shown[: pc["max"]]
 
     # Grafico linguaggi: con PROFILE_TOKEN anche i privati (solo i byte per linguaggio).
-    private_token = os.environ.get("PROFILE_TOKEN")
+    private_token = os.environ.get("PROFILE_TOKEN") or None
     counted = public
     if private_token:
-        mine = api("https://api.github.com/user/repos?per_page=100&affiliation=owner&visibility=all",
-                   private_token)
-        counted = [r for r in mine if r["name"].lower() != user.lower()]
+        try:
+            mine = api("https://api.github.com/user/repos?per_page=100&affiliation=owner&visibility=all",
+                       private_token)
+            counted = [r for r in mine if r["name"].lower() != user.lower()]
+            print(f"PROFILE_TOKEN ok: {len(counted)} repo contati ({sum(r['private'] for r in counted)} privati)")
+        except RuntimeError as e:
+            warn(f"PROFILE_TOKEN non funziona, conto solo i repo pubblici. {e}")
+            private_token = None
     lc = CFG["languages"]
     totals = {}
     for r in counted:
         if r["fork"] and not lc["include_forks"]:
             continue
-        for lang, n in api(r["languages_url"], private_token).items():
+        try:
+            langs = api(r["languages_url"], private_token)
+        except RuntimeError as e:
+            warn(f"salto i linguaggi di {r['name']}: {e}")
+            continue
+        for lang, n in langs.items():
             if lang not in lc["ignore"]:
                 totals[lang] = totals.get(lang, 0) + n
     return shown, totals
