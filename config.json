@@ -1,0 +1,47 @@
+{
+  "user": "antoniopomidoro",
+  "host": "polimi",
+  "nick": "thony",
+  "name": "Antonio Pomidoro",
+  "alias": "Thony",
+  "taglines": [
+    "Computer Science & Engineering @ Politecnico di Milano",
+    "Flight-Software @ PoliSpace · 6s CubeSat",
+    "Java · reinforcement learning · Linux ricing"
+  ],
+  "about": [
+    ["path", "BSc -> MSc in Computer Science and Engineering"],
+    ["from", "Avellino -> Milano"],
+    ["crew", "PoliSpace · Flight-Software, 6s CubeSat"],
+    ["into", "software engineering, reinforcement learning, Linux"]
+  ],
+  "stack": [
+    ["ml", "Rulebook · reinforcement learning"],
+    ["os", "Linux · Hyprland"],
+    ["tools", "Git · Docker · Obsidian"]
+  ],
+  "logo": "arch",
+  "contact": {
+    "email": "antoniopomidoro05@gmail.com",
+    "linkedin": "https://www.linkedin.com/in/antonio-pomidoro-41b45b431/"
+  },
+  "projects": {
+    "max": 6,
+    "include_forks": true,
+    "hide": [],
+    "overrides": {
+      "Ing-SW-26-Pomidoro-Pelle-Pelizzari": {
+        "title": "mesos",
+        "description": "Board game in Java · Software Engineering team project @ PoliMi",
+        "language": "Java",
+        "tag": "team-of-4"
+      }
+    }
+  },
+  "languages": {
+    "max": 6,
+    "ignore": ["HTML", "CSS", "Dockerfile", "Makefile", "Shell"],
+    "include_forks": false
+  },
+  "timezone": "Europe/Rome"
+}
