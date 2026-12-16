@@ -2,7 +2,8 @@
 """Rigenera README.md e assets/*.svg del profilo GitHub in stile terminale.
 
 Usa solo la libreria standard. Legge config.json e l'API pubblica di GitHub
-(con GITHUB_TOKEN, se presente, per avere limiti di richieste più alti).
+(con GITHUB_TOKEN per i repo pubblici; con PROFILE_TOKEN, se presente,
+conta nel grafico anche i linguaggi dei repo privati, senza mostrarli).
 
     python3 scripts/generate.py
 """
@@ -75,12 +76,12 @@ LOGOS = {
 # --------------------------------------------------------------------------
 # GitHub API
 # --------------------------------------------------------------------------
-def api(url):
+def api(url, token=None):
     req = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": "profile-readme-generator",
     })
-    token = os.environ.get("GITHUB_TOKEN")
+    token = token or os.environ.get("GITHUB_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -89,22 +90,30 @@ def api(url):
 
 def fetch():
     user = CFG["user"]
-    repos = api(f"https://api.github.com/users/{user}/repos?per_page=100&type=owner")
-    repos = [r for r in repos
-             if not r["private"] and not r["archived"] and r["name"].lower() != user.lower()]
+    public = api(f"https://api.github.com/users/{user}/repos?per_page=100&type=owner")
+    public = [r for r in public
+              if not r["private"] and not r["archived"] and r["name"].lower() != user.lower()]
 
+    # Schede progetto: SEMPRE e solo repo pubblici.
     pc = CFG["projects"]
-    shown = [r for r in repos
+    shown = [r for r in public
              if r["name"] not in pc["hide"] and (pc["include_forks"] or not r["fork"])]
     shown.sort(key=lambda r: r["pushed_at"], reverse=True)
     shown = shown[: pc["max"]]
 
+    # Grafico linguaggi: con PROFILE_TOKEN anche i privati (solo i byte per linguaggio).
+    private_token = os.environ.get("PROFILE_TOKEN")
+    counted = public
+    if private_token:
+        mine = api("https://api.github.com/user/repos?per_page=100&affiliation=owner&visibility=all",
+                   private_token)
+        counted = [r for r in mine if r["name"].lower() != user.lower()]
     lc = CFG["languages"]
     totals = {}
-    for r in repos:
+    for r in counted:
         if r["fork"] and not lc["include_forks"]:
             continue
-        for lang, n in api(r["languages_url"]).items():
+        for lang, n in api(r["languages_url"], private_token).items():
             if lang not in lc["ignore"]:
                 totals[lang] = totals.get(lang, 0) + n
     return shown, totals
@@ -121,15 +130,14 @@ def svg(w, h, body, title):
             f'{body}</svg>\n')
 
 
-def panel(h, t, chrome=False):
-    out = f'<rect x="0.5" y="0.5" width="{W-1}" height="{h-1}" rx="10" fill="{t["win"]}" stroke="{t["line"]}"/>'
-    if chrome:
-        out += (f'<path d="M0.5 40V10.5a10 10 0 0 1 10-10h{W-21}a10 10 0 0 1 10 10V40z" '
-                f'fill="{t["bar"]}" stroke="{t["line"]}"/>')
-        for i, c in enumerate(("#ff5f57", "#febc2e", "#28c840")):
-            out += f'<circle cx="{22 + i*20}" cy="20" r="6" fill="{c}"/>'
-        out += (f'<text x="96" y="25" font-size="13" fill="{t["muted"]}">'
-                f'{CFG["nick"]}@{CFG["host"]}: ~ — zsh</text>')
+def window(h, t):
+    out = (f'<rect x="0.5" y="0.5" width="{W-1}" height="{h-1}" rx="10" fill="{t["win"]}" stroke="{t["line"]}"/>'
+           f'<path d="M0.5 40V10.5a10 10 0 0 1 10-10h{W-21}a10 10 0 0 1 10 10V40z" '
+           f'fill="{t["bar"]}" stroke="{t["line"]}"/>')
+    for i, c in enumerate(("#ff5f57", "#febc2e", "#28c840")):
+        out += f'<circle cx="{22 + i*20}" cy="20" r="6" fill="{c}"/>'
+    out += (f'<text x="96" y="25" font-size="13" fill="{t["muted"]}">'
+            f'{CFG["nick"]}@{CFG["host"]}: ~ — zsh</text>')
     return out
 
 
@@ -141,9 +149,14 @@ def prompt(y, cmd, t, comment=""):
             f'<tspan fill="{t["muted"]}">$ </tspan><tspan fill="{t["text"]}">{escape(cmd)}</tspan>{c}</text>')
 
 
-def blink(x, y, w, h, color, begin="0s"):
-    return (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{color}">'
-            f'<animate attributeName="opacity" values="1;0" dur="1s" begin="{begin}" '
+def prompt_width(cmd, comment=""):
+    s = f'{CFG["nick"]}@{CFG["host"]}:~$ {cmd}' + (f"  # {comment}" if comment else "")
+    return len(s) * 14 * CW
+
+
+def blink(x, y, w, h, color):
+    return (f'<rect x="{x:.1f}" y="{y}" width="{w}" height="{h}" fill="{color}">'
+            f'<animate attributeName="opacity" values="1;0" dur="1s" '
             f'calcMode="discrete" repeatCount="indefinite"/></rect>')
 
 
@@ -178,80 +191,97 @@ def typing(x, y, size, lines, color, cursor):
     return out
 
 
-def header(t):
-    lines = THONY.split("\n")
-    h = 300
-    b = panel(h, t, chrome=True) + prompt(76, "whoami", t)
-    b += f'<text x="{PAD}" y="106" font-size="15" fill="{t["green"]}">'
-    for i, ln in enumerate(lines):
-        b += f'<tspan x="{PAD}" y="{106 + i*17}">{escape(ln)}</tspan>'
+# Ogni sezione riceve la y da cui partire e restituisce (markup, y dopo la sezione).
+def sec_whoami(y, t):
+    b = prompt(y, "whoami", t)
+    y += 30
+    b += f'<text x="{PAD}" y="{y}" font-size="15" fill="{t["green"]}">'
+    for i, ln in enumerate(THONY.split("\n")):
+        b += f'<tspan x="{PAD}" y="{y + i*17}">{escape(ln)}</tspan>'
     b += "</text>"
-    b += (f'<text x="{PAD}" y="236" font-size="22" font-weight="700" fill="{t["bright"]}">'
+    y += 130
+    b += (f'<text x="{PAD}" y="{y}" font-size="22" font-weight="700" fill="{t["bright"]}">'
           f'{escape(CFG["name"])}<tspan font-weight="400" fill="{t["muted"]}"> aka {escape(CFG["alias"])}</tspan></text>')
-    b += f'<text x="{PAD}" y="270" font-size="15" fill="{t["muted"]}">&gt;</text>'
-    b += typing(PAD + 2 * 15 * CW, 270, 15, CFG["taglines"], t["blue"], t["green"])
-    return svg(W, h, b, f'{CFG["name"]} — terminal profile')
+    y += 34
+    b += f'<text x="{PAD}" y="{y}" font-size="15" fill="{t["muted"]}">&gt;</text>'
+    b += typing(PAD + 2 * 15 * CW, y, 15, CFG["taglines"], t["blue"], t["green"])
+    return b, y + 48
 
 
-def rows_block(y, rows, t, key_color, key_w=150):
-    out = ""
-    for k, v in rows:
-        out += (f'<text x="{PAD+18}" y="{y}" font-size="14" fill="{key_color}">{escape(k)}</text>'
-                f'<text x="{PAD+18+key_w}" y="{y}" font-size="14" fill="{t["text"]}">{escape(v)}</text>')
-        y += 26
-    return out, y
-
-
-def about(t):
+def sec_about(y, t):
+    b = prompt(y, "cat about.txt", t)
+    y += 18
     n = len(CFG["about"])
-    h = 40 + 34 + n * 26 + 50
-    b = panel(h, t) + prompt(44, "cat about.txt", t)
-    b += f'<rect x="{PAD}" y="60" width="2" height="{n*26}" fill="{t["line"]}"/>'
-    rows, y = rows_block(80, CFG["about"], t, t["muted"])
-    b += rows + prompt(y + 24, "ls -l projects/", t)
-    return svg(W, h, b, "about")
+    b += f'<rect x="{PAD}" y="{y}" width="2" height="{n*26}" fill="{t["line"]}"/>'
+    y += 20
+    for k, v in CFG["about"]:
+        b += (f'<text x="{PAD+18}" y="{y}" font-size="14" fill="{t["muted"]}">{escape(k)}</text>'
+              f'<text x="{PAD+168}" y="{y}" font-size="14" fill="{t["text"]}">{escape(v)}</text>')
+        y += 26
+    return b, y + 30
 
 
-def card(repo, t):
+def card(repo, t, cw_):
+    """Una scheda progetto, disegnata con l'origine in (0,0): la sposta chi la usa."""
     o = CFG["projects"]["overrides"].get(repo["name"], {})
-    cw_, ch = 410, 140
+    ch = 140
+    chars = int((cw_ - 36) / (13 * CW))
     name = o.get("title", repo["name"])
     name = (name[:33] + "…") if len(name) > 34 else name
     desc = o.get("description") or repo["description"] or "no description yet"
     lang = o.get("language") or repo["language"] or ""
     tag = o.get("tag") or ("fork" if repo["fork"] else "repo")
     perms = "lrwxr-xr-x" if repo["fork"] else "drwxr-xr-x"
-    wrapped = textwrap.wrap(desc, 46)
+    wrapped = textwrap.wrap(desc, chars)
     if len(wrapped) > 2:
-        wrapped = [wrapped[0], wrapped[1][:44] + "…"]
+        wrapped = [wrapped[0], wrapped[1][: chars - 2] + "…"]
     b = (f'<rect x="0.5" y="0.5" width="{cw_-1}" height="{ch-1}" rx="8" fill="{t["card"]}" stroke="{t["line"]}"/>'
          f'<text x="18" y="30" font-size="12" fill="{t["muted"]}">{perms}  {escape(tag)}  {escape(lang.lower())}</text>'
          f'<text x="18" y="58" font-size="17" font-weight="700" fill="{t["green"]}">{escape(name)}/</text>')
     for i, ln in enumerate(wrapped):
         b += f'<text x="18" y="{84 + i*19}" font-size="13" fill="{t["text"]}">{escape(ln)}</text>'
-    meta_x = 18
+    mx = 18
     if lang:
-        b += f'<circle cx="{meta_x+5}" cy="122" r="5" fill="{LANG_COLORS.get(lang, t["muted"])}"/>'
-        b += f'<text x="{meta_x+16}" y="126" font-size="12" fill="{t["muted"]}">{escape(lang)}</text>'
-        meta_x += 16 + len(lang) * 12 * CW + 18
-    b += f'<text x="{meta_x:.0f}" y="126" font-size="12" fill="{t["muted"]}">★ {repo["stargazers_count"]}</text>'
-    b += f'<text x="{cw_-18}" y="126" font-size="12" text-anchor="end" fill="{t["blue"]}">cd →</text>'
-    return svg(cw_, ch, b, f"{name}: {desc}")
+        b += f'<circle cx="{mx+5}" cy="122" r="5" fill="{LANG_COLORS.get(lang, t["muted"])}"/>'
+        b += f'<text x="{mx+16}" y="126" font-size="12" fill="{t["muted"]}">{escape(lang)}</text>'
+        mx += 16 + len(lang) * 12 * CW + 18
+    b += f'<text x="{mx:.0f}" y="126" font-size="12" fill="{t["muted"]}">★ {repo["stargazers_count"]}</text>'
+    return b, ch
 
 
-def stack(t, langs):
+def sec_projects(y, t, repos):
+    b = prompt(y, "ls -l projects/", t)
+    y += 20
+    gap = 16
+    cw_ = (W - 2 * PAD - gap) / 2
+    if not repos:
+        b += f'<text x="{PAD}" y="{y+16}" font-size="14" fill="{t["muted"]}">total 0</text>'
+        return b, y + 56
+    for i, r in enumerate(repos):
+        inner, ch = card(r, t, cw_)
+        x = PAD + (i % 2) * (cw_ + gap)
+        yy = y + (i // 2) * (ch + gap)
+        b += f'<g transform="translate({x:.1f},{yy})">{inner}</g>'
+    rows = (len(repos) + 1) // 2
+    return b, y + rows * (140 + gap) - gap + 46
+
+
+def sec_stack(y, t, langs):
     logo = LOGOS.get(CFG.get("logo", "arch"), LOGOS["arch"]).split("\n")
     total = sum(langs.values()) or 1
-    top = sorted(langs.items(), key=lambda kv: kv[1], reverse=True)[: CFG["languages"]["max"]]
-    rx = PAD + 170                              # colonna destra
-    y = 80
-    b = prompt(44, "neofetch --stack", t)
-    b += f'<text x="{PAD}" y="80" font-size="14" fill="{t["blue"]}">'
+    lc = CFG["languages"]
+    top = [(l, n) for l, n in sorted(langs.items(), key=lambda kv: kv[1], reverse=True)
+           if n / total * 100 >= lc.get("min_percent", 1)][: lc["max"]]
+    b = prompt(y, "neofetch --stack", t)
+    y0 = y + 36
+    rx = PAD + 170
+    b += f'<text x="{PAD}" y="{y0}" font-size="14" fill="{t["blue"]}">'
     for i, ln in enumerate(logo):
-        b += f'<tspan x="{PAD}" y="{80 + i*17}">{escape(ln)}</tspan>'
+        b += f'<tspan x="{PAD}" y="{y0 + i*17}">{escape(ln)}</tspan>'
     b += "</text>"
+    y = y0
     b += (f'<text x="{rx}" y="{y}" font-size="14" font-weight="700" fill="{t["green"]}">{CFG["nick"]}@{CFG["host"]}</text>'
-          f'<text x="{rx}" y="{y+20}" font-size="14" fill="{t["muted"]}">{"-" * len(CFG["nick"] + CFG["host"]) + "-"}</text>')
+          f'<text x="{rx}" y="{y+20}" font-size="14" fill="{t["muted"]}">{"-" * (len(CFG["nick"] + CFG["host"]) + 1)}</text>')
     y += 48
     b += f'<text x="{rx}" y="{y}" font-size="14" font-weight="700" fill="{t["blue"]}">langs</text>'
     bar_x, bar_w = rx + 260, 250
@@ -264,7 +294,7 @@ def stack(t, langs):
               f'<text x="{W-PAD}" y="{y}" font-size="13" text-anchor="end" fill="{t["muted"]}">{pct*100:.1f}%</text>')
         y += 24
     if not top:
-        b += f'<text x="{rx+120}" y="{y}" font-size="14" fill="{t["muted"]}">(nessun dato)</text>'
+        b += f'<text x="{rx+120}" y="{y}" font-size="14" fill="{t["muted"]}">(no data yet)</text>'
         y += 24
     y += 6
     for k, v in CFG["stack"]:
@@ -274,32 +304,64 @@ def stack(t, langs):
     b += f'<text x="{rx}" y="{y}" font-size="14" font-weight="700" fill="{t["blue"]}">colors</text>'
     for i, c in enumerate(("red", "yellow", "green", "blue", "purple", "muted")):
         b += f'<rect x="{rx+120+i*26}" y="{y-13}" width="26" height="16" fill="{t[c]}"/>'
-    y = max(y, 80 + len(logo) * 17) + 44
-    b += prompt(y, "./contact.sh", t)
-    h = y + 26
-    return svg(W, h, panel(h, t) + b, "tech stack")
+    return b, max(y, y0 + len(logo) * 17) + 46
+
+
+def sec_contact(y, t):
+    c = CFG["contact"]
+    b = prompt(y, "./contact.sh", t)
+    y += 30
+    rows = []
+    if c.get("email"):
+        rows.append(("email", c["email"]))
+    if c.get("linkedin"):
+        rows.append(("linkedin", c["linkedin"].replace("https://www.", "").rstrip("/")))
+    rows.append(("github", f'github.com/{CFG["user"]}'))
+    for k, v in rows:
+        b += (f'<text x="{PAD}" y="{y}" font-size="14" fill="{t["muted"]}">{escape(k)}</text>'
+              f'<text x="{PAD+150}" y="{y}" font-size="14" fill="{t["blue"]}">{escape(v)}</text>')
+        y += 24
+    b += f'<text x="{PAD}" y="{y+4}" font-size="13" fill="{t["muted"]}"># clickable links right below ↓</text>'
+    return b, y + 50
+
+
+def sec_exit(y, t, stamp):
+    b = prompt(y, "exit", t, "thanks for stopping by")
+    b += blink(PAD + prompt_width("exit", "thanks for stopping by") + 4, y - 13, 9, 17, t["green"])
+    y += 32
+    b += (f'<text x="{PAD}" y="{y}" font-size="12" fill="{t["muted"]}">'
+          f'last boot: {escape(stamp)} · regenerated nightly by GitHub Actions</text>')
+    return b, y + 30
+
+
+def terminal(t, repos, langs, stamp):
+    y, body = 76, ""
+    for part in (lambda y: sec_whoami(y, t), lambda y: sec_about(y, t),
+                 lambda y: sec_projects(y, t, repos), lambda y: sec_stack(y, t, langs),
+                 lambda y: sec_contact(y, t), lambda y: sec_exit(y, t, stamp)):
+        b, y = part(y)
+        body += b
+    return svg(W, y, window(y, t) + body, f'{CFG["name"]} — terminal profile')
 
 
 def badge(label, t):
-    w, h = 150, 42
+    w, h = badge_size(label)
     b = (f'<rect x="0.5" y="0.5" width="{w-1}" height="{h-1}" rx="6" fill="{t["win"]}" stroke="{t["green"]}"/>'
-         f'<text x="{w/2}" y="26" font-size="14" text-anchor="middle" fill="{t["green"]}">[ {label} ]</text>')
+         f'<text x="{w/2}" y="23" font-size="14" text-anchor="middle" fill="{t["green"]}">[ {escape(label)} ]</text>')
     return svg(w, h, b, label)
 
 
-def footer(t, stamp):
-    h = 96
-    b = panel(h, t) + prompt(42, "exit", t, "thanks for stopping by")
-    x = PAD + len(f'{CFG["nick"]}@{CFG["host"]}:~$ exit  # thanks for stopping by') * 14 * CW + 4
-    b += blink(f"{x:.0f}", 29, 9, 17, t["green"])
-    b += (f'<text x="{PAD}" y="74" font-size="12" fill="{t["muted"]}">'
-          f'last boot: {escape(stamp)} · regenerated nightly by GitHub Actions</text>')
-    return svg(W, h, b, f"last boot {stamp}")
+def badge_size(label):
+    return round((len(label) + 4) * 14 * CW + 28), 36
 
 
 # --------------------------------------------------------------------------
 # README
 # --------------------------------------------------------------------------
+def slug(s):
+    return "".join(ch if ch.isalnum() else "-" for ch in s.lower()).strip("-")
+
+
 def pic(name, alt, width=None):
     w = f' width="{width}"' if width else ""
     return (f'<picture><source media="(prefers-color-scheme: dark)" srcset="assets/{name}-dark.svg">'
@@ -307,33 +369,30 @@ def pic(name, alt, width=None):
             f'<img alt="{escape(alt, {chr(34): "&quot;"})}" src="assets/{name}-dark.svg"{w}></picture>')
 
 
-def readme(repos):
-    c = CFG["contact"]
-    cards = []
+def links(repos):
+    """[(nome file badge, etichetta, url)] per la riga di link sotto il terminale."""
+    out = []
     for r in repos:
-        o = CFG["projects"]["overrides"].get(r["name"], {})
-        cards.append(f'<a href="{r["html_url"]}">{pic("card-" + r["name"].lower(), o.get("title", r["name"]), "49%")}</a>')
-    card_rows = "\n".join(" ".join(cards[i:i + 2]) + "<br>" for i in range(0, len(cards), 2))
-    links = []
+        title = CFG["projects"]["overrides"].get(r["name"], {}).get("title", r["name"])
+        out.append(("badge-cd-" + slug(r["name"]), f"cd {title}", r["html_url"]))
+    c = CFG["contact"]
     if c.get("email"):
-        links.append(f'<a href="mailto:{c["email"]}">{pic("badge-email", "email")}</a>')
+        out.append(("badge-email", "email", f'mailto:{c["email"]}'))
     if c.get("linkedin"):
-        links.append(f'<a href="{c["linkedin"]}">{pic("badge-linkedin", "LinkedIn")}</a>')
-    links.append(f'<a href="https://github.com/{CFG["user"]}">{pic("badge-github", "GitHub")}</a>')
+        out.append(("badge-linkedin", "linkedin", c["linkedin"]))
+    out.append(("badge-github", "github", f'https://github.com/{CFG["user"]}'))
+    return out
+
+
+def readme(repos):
+    row = " ".join(f'<a href="{url}">{pic(name, label, badge_size(label)[0])}</a>'
+                   for name, label, url in links(repos))
     return f"""<!-- Generato da scripts/generate.py: modifica config.json, non questo file. -->
 <div align="center">
 
-{pic("header", CFG["name"] + " — " + CFG["taglines"][0])}
+{pic("terminal", CFG["name"] + " — " + CFG["taglines"][0])}
 
-{pic("about", "about")}
-
-{card_rows}
-
-{pic("stack", "tech stack")}
-
-{" ".join(links)}
-
-{pic("footer", "thanks for stopping by")}
+{row}
 
 </div>
 """
@@ -343,16 +402,12 @@ def main():
     repos, langs = fetch()
     stamp = datetime.now(ZoneInfo(CFG.get("timezone", "UTC"))).strftime("%Y-%m-%d %H:%M %Z")
     ASSETS.mkdir(exist_ok=True)
-    for old in ASSETS.glob("card-*.svg"):       # i progetti spariti non lasciano file orfani
+    for old in ASSETS.glob("*.svg"):            # niente file orfani di progetti spariti
         old.unlink()
     for name, t in THEMES.items():
-        files = {
-            "header": header(t), "about": about(t), "stack": stack(t, langs),
-            "footer": footer(t, stamp), "badge-email": badge("email", t),
-            "badge-linkedin": badge("linkedin", t), "badge-github": badge("github", t),
-        }
-        for r in repos:
-            files["card-" + r["name"].lower()] = card(r, t)
+        files = {"terminal": terminal(t, repos, langs, stamp)}
+        for base, label, _ in links(repos):
+            files[base] = badge(label, t)
         for base, content in files.items():
             (ASSETS / f"{base}-{name}.svg").write_text(content, encoding="utf-8")
     (ROOT / "README.md").write_text(readme(repos), encoding="utf-8")

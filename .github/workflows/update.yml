@@ -27,6 +27,7 @@ jobs:
         run: python3 scripts/generate.py
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROFILE_TOKEN: ${{ secrets.PROFILE_TOKEN }}   # opzionale: linguaggi dei repo privati
 
       - name: Commit se qualcosa è cambiato
         run: |

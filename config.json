@@ -10,15 +10,40 @@
     "Java · reinforcement learning · Linux ricing"
   ],
   "about": [
-    ["path", "BSc -> MSc in Computer Science and Engineering"],
-    ["from", "Avellino -> Milano"],
-    ["crew", "PoliSpace · Flight-Software, 6s CubeSat"],
-    ["into", "software engineering, reinforcement learning, Linux"]
+    [
+      "path",
+      "BSc -> MSc in Computer Science and Engineering"
+    ],
+    [
+      "from",
+      "Avellino -> Milano"
+    ],
+    [
+      "crew",
+      "PoliSpace · Flight-Software, 6s CubeSat"
+    ],
+    [
+      "into",
+      "software engineering, reinforcement learning, Linux"
+    ]
   ],
   "stack": [
-    ["ml", "Rulebook · reinforcement learning"],
-    ["os", "Linux · Hyprland"],
-    ["tools", "Git · Docker · Obsidian"]
+    [
+      "ml",
+      "Rulebook · reinforcement learning"
+    ],
+    [
+      "distrib",
+      "Akka · Kafka · Node-RED · Spark · MPI · Contiki-NG"
+    ],
+    [
+      "os",
+      "Linux · Hyprland"
+    ],
+    [
+      "tools",
+      "Git · Docker · Obsidian"
+    ]
   ],
   "logo": "arch",
   "contact": {
@@ -40,8 +65,15 @@
   },
   "languages": {
     "max": 6,
-    "ignore": ["HTML", "CSS", "Dockerfile", "Makefile", "Shell"],
-    "include_forks": false
+    "ignore": [
+      "HTML",
+      "CSS",
+      "Dockerfile",
+      "Makefile",
+      "Shell"
+    ],
+    "include_forks": false,
+    "min_percent": 1
   },
   "timezone": "Europe/Rome"
 }
